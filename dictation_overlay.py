@@ -10,15 +10,21 @@ import tkinter as tk
 
 class Overlay:
     def __init__(self) -> None:
+        self.chromakey = "#010203"
         self.root = tk.Tk()
         self.root.title("Dictation")
-        self.root.configure(bg="black")
+        self.root.configure(bg=self.chromakey)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.94)
+        try:
+            self.root.attributes("-transparentcolor", self.chromakey)
+        except tk.TclError:
+            # Fallback on WMs without transparent color support.
+            self.root.configure(bg="black")
 
         width = 260
-        height = 96
+        height = 69
         x, y = self._resolve_window_position(width, height)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
@@ -26,7 +32,7 @@ class Overlay:
             self.root,
             width=width,
             height=height,
-            bg="black",
+            bg=self.chromakey,
             highlightthickness=0,
             bd=0,
         )
@@ -43,14 +49,33 @@ class Overlay:
         self._tick()
 
     def _draw_frame(self) -> None:
-        self.canvas.create_rectangle(4, 4, 256, 92, fill="black", outline="white", width=1)
+        self._draw_rounded_fill(4, 4, 256, 65, r=8, color="black")
+        self._draw_rounded_border(4, 4, 256, 65, r=8)
         self.canvas.create_text(
             130,
-            18,
+            16,
             text="ACTIVE",
             fill="white",
             font=("DejaVu Sans Mono", 10, "bold"),
         )
+
+    def _draw_rounded_fill(self, x1: int, y1: int, x2: int, y2: int, r: int, color: str) -> None:
+        self.canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=color, outline=color, width=0)
+        self.canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=color, outline=color, width=0)
+        self.canvas.create_arc(x1, y1, x1 + 2 * r, y1 + 2 * r, start=90, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
+        self.canvas.create_arc(x2 - 2 * r, y1, x2, y1 + 2 * r, start=0, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
+        self.canvas.create_arc(x1, y2 - 2 * r, x1 + 2 * r, y2, start=180, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
+        self.canvas.create_arc(x2 - 2 * r, y2 - 2 * r, x2, y2, start=270, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
+
+    def _draw_rounded_border(self, x1: int, y1: int, x2: int, y2: int, r: int) -> None:
+        self.canvas.create_line(x1 + r, y1, x2 - r, y1, fill="white", width=1)
+        self.canvas.create_line(x1 + r, y2, x2 - r, y2, fill="white", width=1)
+        self.canvas.create_line(x1, y1 + r, x1, y2 - r, fill="white", width=1)
+        self.canvas.create_line(x2, y1 + r, x2, y2 - r, fill="white", width=1)
+        self.canvas.create_arc(x1, y1, x1 + 2 * r, y1 + 2 * r, start=90, extent=90, style=tk.ARC, outline="white", width=1)
+        self.canvas.create_arc(x2 - 2 * r, y1, x2, y1 + 2 * r, start=0, extent=90, style=tk.ARC, outline="white", width=1)
+        self.canvas.create_arc(x1, y2 - 2 * r, x1 + 2 * r, y2, start=180, extent=90, style=tk.ARC, outline="white", width=1)
+        self.canvas.create_arc(x2 - 2 * r, y2 - 2 * r, x2, y2, start=270, extent=90, style=tk.ARC, outline="white", width=1)
 
     def _start_audio_meter(self) -> None:
         cmd = [
@@ -175,18 +200,18 @@ class Overlay:
             return
 
         self.canvas.delete("bars")
-        base_y = 76
+        base_y = 56
         level = self._current_level()
-        bars = 13
-        spacing = 16
+        bars = 17
+        spacing = 14
         start_x = 130 - (bars - 1) * spacing // 2
         now = time.time()
 
         for i in range(bars):
             wobble = 0.7 + 0.3 * math.sin(now * 14.0 + i * 0.85)
             boost = level ** 0.75
-            h = 6 + int(boost * 62 * wobble)
-            h = min(h, 66)
+            h = 5 + int(boost * 52 * wobble)
+            h = min(h, 56)
             x = start_x + i * spacing
             self.canvas.create_line(x, base_y, x, base_y - h, fill="white", width=3, tags="bars")
 
