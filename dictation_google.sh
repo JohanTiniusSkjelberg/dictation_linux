@@ -43,9 +43,13 @@ if [ "$cmd" = "--stop" ]; then
   mapfile -t state_lines < "$state_file"
   ffmpeg_pid=${state_lines[0]:-}
   audio_file=${state_lines[1]:-}
+  overlay_pid=${state_lines[2]:-}
   if [ -z "$ffmpeg_pid" ] || [ -z "$audio_file" ]; then
     rm -f "$state_file"
     exit 0
+  fi
+  if [ -n "$overlay_pid" ]; then
+    kill -TERM "$overlay_pid" 2>/dev/null || true
   fi
   kill -INT "$ffmpeg_pid" 2>/dev/null || true
   while kill -0 "$ffmpeg_pid" 2>/dev/null; do
@@ -70,13 +74,19 @@ if [ "$cmd" = "--start" ]; then
   if [ -f "$state_file" ]; then
     mapfile -t state_lines < "$state_file"
     ffmpeg_pid=${state_lines[0]:-}
+    overlay_pid=${state_lines[2]:-}
     if [ -n "$ffmpeg_pid" ] && kill -0 "$ffmpeg_pid" 2>/dev/null; then
       exit 0
+    fi
+    if [ -n "$overlay_pid" ]; then
+      kill -TERM "$overlay_pid" 2>/dev/null || true
     fi
   fi
   ffmpeg -f pulse -i default -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1 &
   ffmpeg_pid=$!
-  printf '%s\n%s\n' "$ffmpeg_pid" "$audio_file" > "$state_file"
+  uv --project "$script_dir" run python "$script_dir/dictation_overlay.py" >/dev/null 2>&1 &
+  overlay_pid=$!
+  printf '%s\n%s\n%s\n' "$ffmpeg_pid" "$audio_file" "$overlay_pid" > "$state_file"
   trap - EXIT
   exit 0
 fi
