@@ -3,79 +3,63 @@ import audioop
 import math
 import signal
 import subprocess
+import sys
 import threading
 import time
-import tkinter as tk
+
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
+from PyQt6.QtWidgets import QApplication, QWidget
 
 
-class Overlay:
-    def __init__(self) -> None:
-        self.chromakey = "#010203"
-        self.root = tk.Tk()
-        self.root.title("Dictation")
-        self.root.configure(bg=self.chromakey)
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.94)
-        try:
-            self.root.attributes("-transparentcolor", self.chromakey)
-        except tk.TclError:
-            # Fallback on WMs without transparent color support.
-            self.root.configure(bg="black")
-
-        width = 260
-        height = 69
-        x, y = self._resolve_window_position(width, height)
-        self.root.geometry(f"{width}x{height}+{x}+{y}")
-
-        self.canvas = tk.Canvas(
-            self.root,
-            width=width,
-            height=height,
-            bg=self.chromakey,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.canvas.pack()
+class OverlayWindow(QWidget):
+    def __init__(self, mode: str = "active") -> None:
+        super().__init__()
+        self.mode = mode
+        self.width_px = 260
+        self.height_px = 69
+        self.radius = 10
 
         self.level = 0.0
         self.last_level_ts = 0.0
-        self.running = True
-        self.audio_proc: subprocess.Popen[bytes] | None = None
         self.level_lock = threading.Lock()
+        self.running = True
+        self.spin_phase = 0.0
+        self.audio_proc: subprocess.Popen[bytes] | None = None
 
-        self._draw_frame()
-        self._start_audio_meter()
-        self._tick()
-
-    def _draw_frame(self) -> None:
-        self._draw_rounded_fill(4, 4, 256, 65, r=8, color="black")
-        self._draw_rounded_border(4, 4, 256, 65, r=8)
-        self.canvas.create_text(
-            130,
-            16,
-            text="ACTIVE",
-            fill="white",
-            font=("DejaVu Sans Mono", 10, "bold"),
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedSize(self.width_px, self.height_px)
+        self._move_to_active_screen()
 
-    def _draw_rounded_fill(self, x1: int, y1: int, x2: int, y2: int, r: int, color: str) -> None:
-        self.canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=color, outline=color, width=0)
-        self.canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=color, outline=color, width=0)
-        self.canvas.create_arc(x1, y1, x1 + 2 * r, y1 + 2 * r, start=90, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
-        self.canvas.create_arc(x2 - 2 * r, y1, x2, y1 + 2 * r, start=0, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
-        self.canvas.create_arc(x1, y2 - 2 * r, x1 + 2 * r, y2, start=180, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
-        self.canvas.create_arc(x2 - 2 * r, y2 - 2 * r, x2, y2, start=270, extent=90, style=tk.PIESLICE, fill=color, outline=color, width=0)
+        if self.mode == "active":
+            self._start_audio_meter()
 
-    def _draw_rounded_border(self, x1: int, y1: int, x2: int, y2: int, r: int) -> None:
-        self.canvas.create_line(x1 + r, y1, x2 - r, y1, fill="white", width=1)
-        self.canvas.create_line(x1 + r, y2, x2 - r, y2, fill="white", width=1)
-        self.canvas.create_line(x1, y1 + r, x1, y2 - r, fill="white", width=1)
-        self.canvas.create_line(x2, y1 + r, x2, y2 - r, fill="white", width=1)
-        self.canvas.create_arc(x1, y1, x1 + 2 * r, y1 + 2 * r, start=90, extent=90, style=tk.ARC, outline="white", width=1)
-        self.canvas.create_arc(x2 - 2 * r, y1, x2, y1 + 2 * r, start=0, extent=90, style=tk.ARC, outline="white", width=1)
-        self.canvas.create_arc(x1, y2 - 2 * r, x1 + 2 * r, y2, start=180, extent=90, style=tk.ARC, outline="white", width=1)
-        self.canvas.create_arc(x2 - 2 * r, y2 - 2 * r, x2, y2, start=270, extent=90, style=tk.ARC, outline="white", width=1)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(33)
+
+    def _move_to_active_screen(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        pos = QCursor.pos()
+        screen = app.screenAt(pos)
+        if screen is None:
+            screen = app.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        x = geo.x() + (geo.width() - self.width_px) // 2
+        y = geo.y() + geo.height() - self.height_px - 56
+        self.move(x, y)
 
     def _start_audio_meter(self) -> None:
         cmd = [
@@ -103,10 +87,10 @@ class Overlay:
             self.audio_proc = None
             return
 
-        t = threading.Thread(target=self._read_levels_from_stream, daemon=True)
+        t = threading.Thread(target=self._read_levels, daemon=True)
         t.start()
 
-    def _read_levels_from_stream(self) -> None:
+    def _read_levels(self) -> None:
         if not self.audio_proc or not self.audio_proc.stdout:
             return
         chunk_size = 2048
@@ -118,73 +102,10 @@ class Overlay:
                 rms = audioop.rms(chunk, 2)
             except Exception:
                 continue
-            # 16-bit PCM max is 32767
             norm = min(1.0, rms / 5000.0)
-            smoothed = max(0.0, min(1.0, norm))
             with self.level_lock:
-                self.level = self.level * 0.25 + smoothed * 0.75
+                self.level = self.level * 0.25 + norm * 0.75
                 self.last_level_ts = time.time()
-
-    def _resolve_window_position(self, width: int, height: int) -> tuple[int, int]:
-        monitors = self._list_monitors()
-        pointer = self._get_pointer()
-        if monitors and pointer:
-            px, py = pointer
-            for mx, my, mw, mh in monitors:
-                if mx <= px < mx + mw and my <= py < my + mh:
-                    x = mx + (mw - width) // 2
-                    y = my + mh - height - 74
-                    return (x, y)
-        if monitors:
-            mx, my, mw, mh = monitors[0]
-            x = mx + (mw - width) // 2
-            y = my + mh - height - 74
-            return (x, y)
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        return ((screen_w - width) // 2, screen_h - height - 74)
-
-    def _list_monitors(self) -> list[tuple[int, int, int, int]]:
-        try:
-            out = subprocess.check_output(["xrandr", "--listmonitors"], text=True)
-        except Exception:
-            return []
-        found: list[tuple[int, int, int, int]] = []
-        for line in out.splitlines():
-            # Example: " 0: +*eDP-1 1920/345x1080/194+0+0  eDP-1"
-            parts = line.strip().split()
-            if len(parts) < 3 or ":" not in parts[0]:
-                continue
-            geom = parts[2]
-            if "x" not in geom or "+" not in geom:
-                continue
-            dims, x_str, y_str = geom.split("+", 2)
-            w_str, h_str = dims.split("x", 1)
-            try:
-                w = int(w_str.split("/")[0])
-                h = int(h_str.split("/")[0])
-                x = int(x_str)
-                y = int(y_str)
-            except ValueError:
-                continue
-            found.append((x, y, w, h))
-        return found
-
-    def _get_pointer(self) -> tuple[int, int] | None:
-        try:
-            out = subprocess.check_output(["xdotool", "getmouselocation", "--shell"], text=True)
-        except Exception:
-            return None
-        x = None
-        y = None
-        for line in out.splitlines():
-            if line.startswith("X="):
-                x = int(line[2:])
-            if line.startswith("Y="):
-                y = int(line[2:])
-        if x is None or y is None:
-            return None
-        return (x, y)
 
     def _current_level(self) -> float:
         with self.level_lock:
@@ -196,47 +117,102 @@ class Overlay:
         return level
 
     def _tick(self) -> None:
-        if not self.running:
-            return
+        if self.mode == "processing":
+            self.spin_phase = (self.spin_phase + 16.0) % 360.0
+        self.update()
 
-        self.canvas.delete("bars")
+    def paintEvent(self, _event) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(0.5, 0.5, self.width_px - 1.0, self.height_px - 1.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, self.radius, self.radius)
+
+        p.fillPath(path, QColor(0, 0, 0, 242))
+        p.setPen(QPen(QColor("white"), 1.2))
+        p.drawPath(path)
+
+        p.setPen(QPen(QColor("white"), 1))
+        p.setFont(QFont("DejaVu Sans", 9, QFont.Weight.DemiBold))
+        label = "ACTIVE" if self.mode == "active" else "PROCESSING"
+        p.drawText(QRectF(0, 8, self.width_px, 16), Qt.AlignmentFlag.AlignHCenter, label)
+
+        if self.mode == "active":
+            self._draw_bars(p)
+        else:
+            self._draw_spinner(p)
+
+    def _draw_bars(self, p: QPainter) -> None:
         base_y = 56
         level = self._current_level()
         bars = 17
-        spacing = 14
-        start_x = 130 - (bars - 1) * spacing // 2
+        spacing = 13
+        bar_w = 5.6
+        start_x = self.width_px / 2.0 - ((bars - 1) * spacing) / 2.0
         now = time.time()
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("white"))
 
         for i in range(bars):
             wobble = 0.7 + 0.3 * math.sin(now * 14.0 + i * 0.85)
-            boost = level ** 0.75
-            h = 5 + int(boost * 52 * wobble)
-            h = min(h, 56)
+            boost = level**0.75
+            h = min(56, 6 + int(boost * 52 * wobble))
             x = start_x + i * spacing
-            self.canvas.create_line(x, base_y, x, base_y - h, fill="white", width=3, tags="bars")
+            p.drawRoundedRect(
+                QRectF(x - (bar_w / 2.0), base_y - h, bar_w, h),
+                bar_w / 2.0,
+                bar_w / 2.0,
+            )
 
-        self.root.after(33, self._tick)
+    def _draw_spinner(self, p: QPainter) -> None:
+        cx = self.width_px / 2.0
+        cy = 44.0
+        r = 14.0
 
-    def stop(self) -> None:
+        p.setPen(QPen(QColor(85, 85, 85), 2.0))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+
+        pen = QPen(QColor("white"), 3.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawArc(
+            int((cx - r) * 16),
+            int((cy - r) * 16),
+            int((2 * r) * 16),
+            int((2 * r) * 16),
+            int((-self.spin_phase) * 16),
+            int(-110 * 16),
+        )
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
         self.running = False
+        self.timer.stop()
         if self.audio_proc and self.audio_proc.poll() is None:
             self.audio_proc.terminate()
             try:
                 self.audio_proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 self.audio_proc.kill()
-        self.root.destroy()
-
-    def run(self) -> None:
-        self.root.mainloop()
+        super().closeEvent(event)
 
 
-def main() -> None:
-    overlay = Overlay()
-    signal.signal(signal.SIGTERM, lambda *_: overlay.stop())
-    signal.signal(signal.SIGINT, lambda *_: overlay.stop())
-    overlay.run()
+def run_overlay(mode: str = "active") -> int:
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(True)
+
+    window = OverlayWindow(mode=mode)
+    window.show()
+
+    def _shutdown(*_args) -> None:
+        window.close()
+        app.quit()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_overlay("active"))

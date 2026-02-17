@@ -13,6 +13,7 @@ fi
 
 transcribe_and_type() {
   local audio_file=$1
+  local target_window=${2:-}
   local text
 
   text=$(uv --project "$script_dir" run python - "$audio_file" <<'PY'
@@ -28,11 +29,18 @@ try:
     print(r.recognize_google(audio))
 except sr.UnknownValueError:
     sys.exit(0)
+except sr.RequestError:
+    sys.exit(0)
 PY
   )
 
   if [ -n "$text" ]; then
-    xdotool type --clearmodifiers "$text"
+    if [ -n "$target_window" ]; then
+      xdotool windowactivate --sync "$target_window" 2>/dev/null || true
+      xdotool type --window "$target_window" --clearmodifiers "$text" || xdotool type --clearmodifiers "$text"
+    else
+      xdotool type --clearmodifiers "$text"
+    fi
   fi
 }
 
@@ -51,15 +59,20 @@ if [ "$cmd" = "--stop" ]; then
   if [ -n "$overlay_pid" ]; then
     kill -TERM "$overlay_pid" 2>/dev/null || true
   fi
+  target_window=$(xdotool getwindowfocus 2>/dev/null || true)
+  echo "Processing dictation..."
+  uv --project "$script_dir" run python "$script_dir/dictation_overlay_processing.py" >/dev/null 2>&1 &
+  processing_overlay_pid=$!
   kill -INT "$ffmpeg_pid" 2>/dev/null || true
   while kill -0 "$ffmpeg_pid" 2>/dev/null; do
     sleep 0.1
   done
   rm -f "$state_file"
   if [ -f "$audio_file" ]; then
-    transcribe_and_type "$audio_file"
+    transcribe_and_type "$audio_file" "${target_window:-}"
     rm -f "$audio_file"
   fi
+  kill -TERM "$processing_overlay_pid" 2>/dev/null || true
   exit 0
 fi
 
