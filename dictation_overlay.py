@@ -8,7 +8,7 @@ import threading
 import time
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget
 
 
@@ -32,11 +32,14 @@ class OverlayWindow(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
             | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoFillBackground(False)
         self.setFixedSize(self.width_px, self.height_px)
+        self._apply_round_mask()
         self._move_to_active_screen()
 
         if self.mode == "active":
@@ -118,19 +121,29 @@ class OverlayWindow(QWidget):
 
     def _tick(self) -> None:
         if self.mode == "processing":
-            self.spin_phase = (self.spin_phase + 16.0) % 360.0
+            self.spin_phase = (self.spin_phase + 18.0) % 360.0
         self.update()
+
+    def _apply_round_mask(self) -> None:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, self.width_px, self.height_px), self.radius, self.radius)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def paintEvent(self, _event) -> None:  # type: ignore[override]
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
-        rect = QRectF(0.5, 0.5, self.width_px - 1.0, self.height_px - 1.0)
+        # Keep the stroke inset from the masked window edge to avoid clipped pixels.
+        rect = QRectF(1.5, 1.5, self.width_px - 3.0, self.height_px - 3.0)
         path = QPainterPath()
         path.addRoundedRect(rect, self.radius, self.radius)
 
         p.fillPath(path, QColor(0, 0, 0, 242))
-        p.setPen(QPen(QColor("white"), 1.2))
+        border_pen = QPen(QColor(255, 255, 255, 255), 1.25)
+        border_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        border_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(border_pen)
         p.drawPath(path)
 
         p.setPen(QPen(QColor("white"), 1))
@@ -178,10 +191,10 @@ class OverlayWindow(QWidget):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.drawArc(
-            int((cx - r) * 16),
-            int((cy - r) * 16),
-            int((2 * r) * 16),
-            int((2 * r) * 16),
+            int(cx - r),
+            int(cy - r),
+            int(2 * r),
+            int(2 * r),
             int((-self.spin_phase) * 16),
             int(-110 * 16),
         )
