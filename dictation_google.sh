@@ -1,26 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-duration=${1:-}
-audio_file=$(mktemp --suffix=.wav)
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+state_dir=${XDG_RUNTIME_DIR:-/tmp}
+state_file="$state_dir/dictation_google.state"
 
-cleanup() {
-  rm -f "$audio_file"
-}
-trap cleanup EXIT
-
-if [ -n "$duration" ]; then
-  ffmpeg -f pulse -i default -t "$duration" -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1
-else
-  echo "Recording... press Enter to stop."
-  ffmpeg -f pulse -i default -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1 &
-  ffmpeg_pid=$!
-  read -r
-  kill -INT "$ffmpeg_pid" 2>/dev/null || true
-  wait "$ffmpeg_pid" 2>/dev/null || true
+cmd=${1:-}
+duration=
+if [ "$cmd" != "--start" ] && [ "$cmd" != "--stop" ]; then
+  duration=$cmd
 fi
 
-text=$(uv run python - "$audio_file" <<'PY'
+transcribe_and_type() {
+  local audio_file=$1
+  local text
+
+  text=$(uv --project "$script_dir" run python - "$audio_file" <<'PY'
 import sys
 import speech_recognition as sr
 
@@ -34,8 +29,71 @@ try:
 except sr.UnknownValueError:
     sys.exit(0)
 PY
-)
+  )
 
-if [ -n "$text" ]; then
-  xdotool type --clearmodifiers "$text"
+  if [ -n "$text" ]; then
+    xdotool type --clearmodifiers "$text"
+  fi
+}
+
+if [ "$cmd" = "--stop" ]; then
+  if [ ! -f "$state_file" ]; then
+    exit 0
+  fi
+  mapfile -t state_lines < "$state_file"
+  ffmpeg_pid=${state_lines[0]:-}
+  audio_file=${state_lines[1]:-}
+  if [ -z "$ffmpeg_pid" ] || [ -z "$audio_file" ]; then
+    rm -f "$state_file"
+    exit 0
+  fi
+  kill -INT "$ffmpeg_pid" 2>/dev/null || true
+  while kill -0 "$ffmpeg_pid" 2>/dev/null; do
+    sleep 0.1
+  done
+  rm -f "$state_file"
+  if [ -f "$audio_file" ]; then
+    transcribe_and_type "$audio_file"
+    rm -f "$audio_file"
+  fi
+  exit 0
 fi
+
+audio_file=$(mktemp --suffix=.wav)
+
+cleanup() {
+  rm -f "$audio_file"
+}
+trap cleanup EXIT
+
+if [ "$cmd" = "--start" ]; then
+  if [ -f "$state_file" ]; then
+    mapfile -t state_lines < "$state_file"
+    ffmpeg_pid=${state_lines[0]:-}
+    if [ -n "$ffmpeg_pid" ] && kill -0 "$ffmpeg_pid" 2>/dev/null; then
+      exit 0
+    fi
+  fi
+  ffmpeg -f pulse -i default -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1 &
+  ffmpeg_pid=$!
+  printf '%s\n%s\n' "$ffmpeg_pid" "$audio_file" > "$state_file"
+  trap - EXIT
+  exit 0
+fi
+
+if [ -z "$duration" ] && ! [ -t 0 ]; then
+  duration=5
+fi
+
+if [ -n "$duration" ]; then
+  ffmpeg -f pulse -i default -t "$duration" -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1
+else
+  echo "Recording... press Enter to stop."
+  ffmpeg -f pulse -i default -ac 1 -ar 16000 "$audio_file" -y >/dev/null 2>&1 &
+  ffmpeg_pid=$!
+  read -r
+  kill -INT "$ffmpeg_pid" 2>/dev/null || true
+  wait "$ffmpeg_pid" 2>/dev/null || true
+fi
+
+transcribe_and_type "$audio_file"
